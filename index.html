@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Pomodoro timer</title>
+<meta name="claude:search" content="A Pomodoro work timer for a phone. Start focus sessions and breaks on a round dial, note what you are working on, change the lengths, and see how many sessions you finished today.">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<style>
+/* layout: one centered column, dial first, controls within thumb reach */
+:root{--bg:#f3f5f4;--fg:#182321;--muted:#586864;--line:#cfd8d5;--card:#fff;--focus:#c63d2f;--rest:#14766a;--accent:var(--focus);color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#101615;--fg:#e8efed;--muted:#94a7a2;--line:#2b3936;--card:#18211f;--focus:#ff6e5c;--rest:#4cc9b4;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#101615;--fg:#e8efed;--muted:#94a7a2;--line:#2b3936;--card:#18211f;--focus:#ff6e5c;--rest:#4cc9b4;color-scheme:dark}
+body[data-mode="short"],body[data-mode="long"]{--accent:var(--rest)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.4 -apple-system,system-ui,sans-serif;-webkit-tap-highlight-color:transparent}
+main{max-width:420px;margin:0 auto;display:flex;flex-direction:column;gap:18px;padding:calc(16px + env(safe-area-inset-top)) 20px calc(24px + env(safe-area-inset-bottom))}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;touch-action:manipulation}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body data-mode="focus">
+<main>
+<style>
+.modes{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:4px}
+.modes button{border:0;background:none;border-radius:10px;padding:10px 2px;color:var(--muted);font-weight:600;font-size:14px}
+.modes button[aria-pressed="true"]{background:var(--accent);color:var(--bg)}
+.dial{position:relative;width:min(100%,320px);margin:0 auto;aspect-ratio:1}
+.dial svg{width:100%;height:100%;display:block}
+.dial line{stroke:var(--line);stroke-width:3;stroke-linecap:round}
+.dial line.on{stroke:var(--accent)}
+.read{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+#time{font-size:72px;font-weight:200;font-variant-numeric:tabular-nums;letter-spacing:-2px;line-height:1.1}
+#state{color:var(--muted);font-size:14px}
+#task{width:100%;background:none;border:0;border-bottom:1px solid var(--line);text-align:center;padding:10px;border-radius:0}
+.controls{display:grid;grid-template-columns:1fr 2fr 1fr;gap:10px}
+.controls button{border:1px solid var(--line);background:var(--card);border-radius:16px;padding:16px 4px;font-weight:600}
+.controls #go{background:var(--accent);border-color:var(--accent);color:var(--bg);font-size:19px}
+</style>
+<div class="modes" id="modes">
+<button data-m="focus" aria-pressed="true">Focus</button>
+<button data-m="short" aria-pressed="false">Short break</button>
+<button data-m="long" aria-pressed="false">Long break</button>
+</div>
+<div class="dial">
+<svg id="ticks" viewBox="0 0 200 200" aria-hidden="true"></svg>
+<div class="read"><div id="time" role="timer">25:00</div><div id="state" aria-live="polite">Ready</div></div>
+</div>
+<input id="task" placeholder="What are you working on?" aria-label="Current task" maxlength="80" autocomplete="off">
+<div class="controls">
+<button id="reset">Reset</button><button id="go">Start</button><button id="skip">Skip</button>
+</div>
+<style>
+.today{display:flex;justify-content:space-between;color:var(--muted);font-size:14px;font-variant-numeric:tabular-nums}
+details{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 16px}
+summary{font-weight:600;cursor:pointer}
+label{display:flex;justify-content:space-between;align-items:center;margin-top:12px;gap:12px}
+label input[type=number]{width:72px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 8px;text-align:right}
+label input[type=checkbox]{width:22px;height:22px;accent-color:var(--accent)}
+.note{color:var(--muted);font-size:13px;margin:0;text-align:center}
+</style>
+<div class="today"><span id="count">0 sessions today</span><span id="mins">0 min focused</span></div>
+<details>
+<summary>Settings</summary>
+<label>Focus (minutes)<input type="number" id="s-focus" min="1" max="120" inputmode="numeric"></label>
+<label>Short break<input type="number" id="s-short" min="1" max="60" inputmode="numeric"></label>
+<label>Long break<input type="number" id="s-long" min="1" max="90" inputmode="numeric"></label>
+<label>Sessions before long break<input type="number" id="s-every" min="2" max="8" inputmode="numeric"></label>
+<label>Start next timer automatically<input type="checkbox" id="s-auto"></label>
+<label>Chime when time is up<input type="checkbox" id="s-sound"></label>
+</details>
+<p class="note">Keep this screen open to hear the chime. A locked iPhone stays silent.</p>
+</main>
+<script>
+const $=id=>document.getElementById(id),KEY='pomodoro-v1';
+const day=()=>new Date().toLocaleDateString('en-CA');
+let s={cfg:{focus:25,short:5,long:15,every:4,auto:false,sound:true},mode:'focus',left:1500000,end:0,cycle:0,date:day(),count:0,mins:0,task:''};
+try{const d=JSON.parse(localStorage.getItem(KEY));if(d)s={...s,...d,cfg:{...s.cfg,...d.cfg}}}catch{}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(s))}catch{}};
+const len=()=>s.cfg[s.mode]*60000;
+const NS='http://www.w3.org/2000/svg',ticks=[];
+for(let i=0;i<60;i++){const l=document.createElementNS(NS,'line'),a=i*Math.PI/30,x=Math.sin(a),y=-Math.cos(a),r=i%5?88:84;
+l.setAttribute('x1',100+x*r);l.setAttribute('y1',100+y*r);l.setAttribute('x2',100+x*96);l.setAttribute('y2',100+y*96);$('ticks').append(l);ticks.push(l)}
+let ac,lock;
+function audio(){try{ac=ac||new (window.AudioContext||window.webkitAudioContext)();ac.resume()}catch{}}
+function chime(){if(!s.cfg.sound||!ac)return;[0,.35,.7].forEach((t,i)=>{const o=ac.createOscillator(),g=ac.createGain(),at=ac.currentTime+t;
+o.frequency.value=[660,880,990][i];g.gain.setValueAtTime(.35,at);g.gain.exponentialRampToValueAtTime(.001,at+.5);o.connect(g).connect(ac.destination);o.start(at);o.stop(at+.5)})}
+async function wake(on){try{if(on)lock=await navigator.wakeLock.request('screen');else{await lock?.release();lock=null}}catch{}}
+function render(){
+ if(s.date!==day()){s.date=day();s.count=0;s.mins=0;s.cycle=0}
+ const left=s.end?Math.max(0,s.end-Date.now()):s.left,sec=Math.ceil(left/1000);
+ const text=String(Math.floor(sec/60)).padStart(2,'0')+':'+String(sec%60).padStart(2,'0');
+ $('time').textContent=text;
+ const lit=Math.ceil(60*left/len());ticks.forEach((l,i)=>l.classList.toggle('on',i<lit));
+ document.body.dataset.mode=s.mode;
+ document.querySelectorAll('#modes button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.m===s.mode));
+ $('go').textContent=s.end?'Pause':left<len()?'Resume':'Start';
+ const st=s.mode==='focus'?`Session ${s.cycle%s.cfg.every+1} of ${s.cfg.every}`:'Break';
+ if($('state').textContent!==st)$('state').textContent=st;
+ $('count').textContent=`${s.count} ${s.count===1?'session':'sessions'} today`;
+ $('mins').textContent=`${s.mins} min focused`;
+ document.title=s.end?text+' · Pomodoro':'Pomodoro timer';
+}
+function set(mode){s.mode=mode;s.end=0;s.left=len();wake(false);save();render()}
+function start(){s.end=Date.now()+s.left;wake(true);save();render()}
+function next(done){
+ let m='focus';
+ if(s.mode==='focus'){if(done){s.count++;s.mins+=s.cfg.focus;s.cycle++}m=done&&s.cycle%s.cfg.every===0?'long':'short'}
+ set(m)
+}
+function tick(){
+ if(s.end&&Date.now()>=s.end){const late=Date.now()-s.end>60000;chime();next(true);if(s.cfg.auto&&!late)start()}
+ render()
+}
+$('go').onclick=()=>{audio();if(s.end){s.left=Math.max(0,s.end-Date.now());s.end=0;wake(false);save();render()}else start()};
+$('reset').onclick=()=>set(s.mode);
+$('skip').onclick=()=>next(false);
+document.querySelectorAll('#modes button').forEach(b=>b.onclick=()=>set(b.dataset.m));
+for(const k of ['focus','short','long','every']){const e=$('s-'+k);e.value=s.cfg[k];
+ e.onchange=()=>{const v=Math.min(+e.max,Math.max(+e.min,Math.round(+e.value)||s.cfg[k]));e.value=s.cfg[k]=v;if(k===s.mode&&!s.end)s.left=len();save();render()}}
+for(const k of ['auto','sound']){const e=$('s-'+k);e.checked=s.cfg[k];e.onchange=()=>{s.cfg[k]=e.checked;audio();save()}}
+$('task').value=s.task;$('task').oninput=e=>{s.task=e.target.value;save()};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){if(s.end){wake(true);ac?.resume()}tick()}});
+tick();setInterval(tick,250);
+</script>
+</body>
+</html>
